@@ -1,8 +1,10 @@
 import * as THREE from "three";
+import { generateCity, toWorld } from "./layout.js";
+import { initInteriors, cityHits, insideBuilding, FLOOR_HEIGHT } from "./interiors.js";
+import { addScenery } from "./scenery.js";
 
 const MILE = 1609;
 const EYE = 1.62;
-const BLOCK = 48;
 const ROAD = 14;
 const PLAYER = 0.45;
 
@@ -49,7 +51,6 @@ yard.rotation.x = -Math.PI / 2;
 yard.position.set(0, 0, -MILE / 2);
 scene.add(yard);
 
-const boxes = [];
 const blockMat = new THREE.MeshStandardMaterial({
   map: facadeTexture(),
   color: "#ffffff",
@@ -60,28 +61,35 @@ const blockMat = new THREE.MeshStandardMaterial({
   emissiveIntensity: 0.18,
 });
 blockMat.emissiveMap = blockMat.map;
-const city = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), blockMat, 900);
 const dummy = new THREE.Object3D();
 const tint = new THREE.Color();
 const rand = mulberry(1609);
+const layout = generateCity(rand, MILE, ROAD);
+initInteriors(layout);
 let n = 0;
-for (let ix = -12; ix <= 12; ix++) {
-  for (let iz = -34; iz <= 1; iz++) {
-    const x = (ix + 0.5) * BLOCK;
-    const z = (iz + 0.5) * BLOCK;
-    if (onRoad(x, z) || n >= 900) continue;
-    const w = 16 + rand() * 10;
-    const d = 16 + rand() * 10;
-    const grow = THREE.MathUtils.clamp(-z / MILE, 0, 1);
-    const h = (8 + rand() * 18) + grow * (20 + rand() * 70);
-    dummy.position.set(x, h / 2, z);
-    dummy.scale.set(w, h, d);
-    dummy.rotation.set(0, 0, 0);
+
+function buildingColor(b) {
+  const shade = b.shade;
+  if (b.type === "hospital") return new THREE.Color(shade * 1.12, shade * 1.10, shade * 1.04);
+  if (b.type === "residential") return new THREE.Color(shade, shade * 0.88, shade * 0.74);
+  return new THREE.Color(shade, shade * 0.92, shade * 0.82);
+}
+
+let capacity = 0;
+for (const b of layout.buildings) capacity += b.parts.length;
+const city = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), blockMat, capacity);
+
+for (const b of layout.buildings) {
+  const color = buildingColor(b);
+  for (const part of b.parts) {
+    const bottom = b.enterable && part.main ? FLOOR_HEIGHT : 0;
+    const h = (b.enterable && part.main ? b.h : b.h * part.heightScale) - bottom;
+    dummy.position.set(part.x, bottom + h / 2, part.z);
+    dummy.scale.set(part.w, h, part.d);
+    dummy.rotation.set(0, b.angle, 0);
     dummy.updateMatrix();
     city.setMatrixAt(n, dummy.matrix);
-    const shade = 0.45 + rand() * 0.4;
-    city.setColorAt(n, tint.setRGB(shade, shade * 0.92, shade * 0.82));
-    boxes.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 });
+    city.setColorAt(n, tint.copy(color));
     n++;
   }
 }
@@ -89,6 +97,7 @@ city.count = n;
 city.instanceMatrix.needsUpdate = true;
 if (city.instanceColor) city.instanceColor.needsUpdate = true;
 scene.add(city);
+const scenery = addScenery(scene, layout, blockMat, buildingColor);
 
 const sky = new THREE.Mesh(
   new THREE.CylinderGeometry(1900, 1900, 900, 48, 1, true),
@@ -198,10 +207,45 @@ renderer.setAnimationLoop((time, frame) => {
   rig.position.set(pos.x, 0, pos.z);
   const miles = Math.min(1, Math.max(0, -pos.z / MILE));
   distEl.textContent = miles.toFixed(2) + " mi";
+  scenery.update(pos.x, pos.z);
+  updateEntranceHint(time);
   renderer.render(scene, camera);
 });
 
+const entranceEl = document.getElementById("entrance");
+let lastHint = -Infinity;
+function updateEntranceHint(time) {
+  if (!entranceEl || time - lastHint < 250) return;
+  lastHint = time;
+  let nearest = null, best = Infinity;
+  for (const b of layout.buildings) {
+    if (!b.enterable) continue;
+    if (insideBuilding(b, pos.x, pos.z)) {
+      entranceEl.textContent = "Inside " + b.type + " building";
+      return;
+    }
+    const door = toWorld(b, 0, b.d / 2);
+    const d = Math.hypot(door.x - pos.x, door.z - pos.z);
+    if (d < best) { best = d; nearest = { b, door }; }
+  }
+  if (nearest) {
+    const dx = nearest.door.x - pos.x, dz = nearest.door.z - pos.z;
+    const directions = Math.abs(dx) > Math.abs(dz) * 1.5
+      ? (dx > 0 ? "east" : "west")
+      : Math.abs(dz) > Math.abs(dx) * 1.5
+        ? (dz < 0 ? "forward along avenue" : "back along avenue")
+        : (dz < 0 ? "ahead" : "behind") + (dx > 0 ? " and east" : " and west");
+    entranceEl.textContent = "Nearest open entrance: " + nearest.b.type + ", " + Math.round(best) + " m " + directions;
+  }
+}
+
 function tryMove(dx, dz) {
+  // Small steps prevent fast movement from skipping through thin walls.
+  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.2));
+  for (let i = 0; i < steps; i++) moveStep(dx / steps, dz / steps);
+}
+
+function moveStep(dx, dz) {
   if (!hits(pos.x + dx, pos.z + dz)) {
     pos.x += dx;
     pos.z += dz;
@@ -215,21 +259,7 @@ function tryMove(dx, dz) {
 }
 
 function hits(x, z) {
-  if (!onRoad(x, z)) return true;
-  for (let i = 0; i < boxes.length; i++) {
-    const b = boxes[i];
-    if (x > b.minX - PLAYER && x < b.maxX + PLAYER && z > b.minZ - PLAYER && z < b.maxZ + PLAYER) return true;
-  }
-  return false;
-}
-
-function onRoad(x, z) {
-  return distToGrid(x) < ROAD / 2 || distToGrid(z) < ROAD / 2;
-}
-
-function distToGrid(v) {
-  const m = ((v % BLOCK) + BLOCK) % BLOCK;
-  return Math.min(m, BLOCK - m);
+  return cityHits(layout, x, z, PLAYER);
 }
 
 function readStick(frame) {

@@ -42,6 +42,13 @@
       #dist {
         margin-top: 6px;
         font-size: 28px;
+        text-shadow: 0 1px 3px #14110f, 0 0 6px #14110f;
+      }
+      #entrance {
+        margin-top: 6px;
+        font-size: 14px;
+        color: #f4efe6;
+        text-shadow: 0 1px 3px #14110f;
       }
       #hint {
         position: fixed;
@@ -88,8 +95,9 @@
     <div id="hud">
       <p id="title">City map</p>
       <p id="dist">0.00 mi</p>
+      <p id="entrance"></p>
     </div>
-    <p id="hint">Drag to look. WASD to walk the avenue. The far end is one mile out.</p>
+    <p id="hint">Drag to look. WASD to walk the avenue. Walk through signed, open doorways to enter buildings. The far end is one mile out.</p>
     <button id="vr" type="button">Enter Quest</button>
     <script type="module" src="./city.js"></script>
   </body>
